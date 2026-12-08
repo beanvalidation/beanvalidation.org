@@ -1,0 +1,58 @@
+# Build and deploy the website when changes land on production.
+name: Publish website
+on:
+  push:
+    branches: [production]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate production site
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/home/dev/website:rw" \
+            quay.io/hibernate/awestruct-build-env:41.0 'rake setup && rake clean[all] gen[production]'
+          test -s _site/index.html
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: _site/
+          include-hidden-files: true
+
+  deploy:
+    # Keep the Pages repository key isolated from the site build.
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency: beanvalidation-pages
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: beanvalidation/beanvalidation.github.io
+          ref: master
+          ssh-key: ${{ secrets.PAGES_DEPLOY_KEY }}
+          path: pages
+      - name: Publish generated site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Builds can finish out of order. Publish only the current production revision.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/production" --jq .object.sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then exit 0; fi
+          test -s site/index.html
+          # The specification draft is maintained separately in the Pages repository.
+          rsync -a --delete --exclude=.git --exclude=/cache --exclude=latest-draft/spec site/ pages/
+          cd pages
+          git add -A
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="Hibernate CI" -c user.email="ci@hibernate.org" commit -m "Publish generated site from $GITHUB_SHA"
+          git push origin HEAD:master
