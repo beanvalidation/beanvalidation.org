@@ -1,0 +1,21 @@
+# Build the production site for pull requests targeting production.
+name: CI
+on:
+  pull_request:
+    branches: [production]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate production site
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/home/dev/website:rw" \
+            quay.io/hibernate/awestruct-build-env:41.0 'rake setup && rake clean[all] gen[production]'
+          test -s _site/index.html
